@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14213d">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
+<title>DTDS · Daily Trading Decisions</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/">DTDS</a>
+  <nav><a href="#/" data-nav="">Today</a><a href="#/shortlist" data-nav="shortlist">Shortlist</a><a href="#/journal" data-nav="journal">Journal</a><a href="#/settings" data-nav="settings">Settings</a></nav>
+</header>
+<main id="app" tabindex="-1"></main>
+<footer>Personal research aid. Not financial advice, not a signal service, places no orders. <span id="saved" role="status"></span></footer>
+<dialog id="dlg"></dialog>
+<script src="js/db.js"></script>
+<script src="js/indicators.js"></script>
+<script src="js/glossary.js"></script>
+<script src="js/rules.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
