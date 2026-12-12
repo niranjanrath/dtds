@@ -11,7 +11,7 @@ const RULES = (() => {
     for (const k of ['price', 'vwap', 'ema9', 'ema20', 'rsi', 'rvol', 'support', 'resistance']) {
       const typed = n(t.manual[k]), calc = a.values[k];
       v[k] = typed ?? calc;
-      origin[k] = typed != null ? 'typed by you' : calc != null ? 'calculated from your CSV' : 'MISSING';
+      origin[k] = typed != null ? 'entered or imported' : calc != null ? 'calculated from your CSV' : 'MISSING';
     }
     return { v, origin, a };
   }
@@ -47,21 +47,23 @@ const RULES = (() => {
     const r = stock.research, t = stock.technical;
     const minRR = n(settings.minRR) ?? 2, minRvol = n(settings.minRvol) ?? 1.5;
     const has = s => !!(s && String(s).trim());
+    const taps = t.taps || {}, tapped = k => taps[k] === 'yes' ? true : taps[k] === 'no' ? false : null;
+    const read = k => tapped(k) != null ? `your reading: ${taps[k]}` : 'not recorded';
     const checks = []; // ok: true | false | null(unknown)
     const chk = (label, ok, detail) => checks.push({ label, ok, detail });
     const sourced = r.sources.some(s => has(s.url) || has(s.note));
     chk('Catalyst recorded with a source', has(r.catalyst) && r.catalystType !== 'none' ? sourced : false, has(r.catalyst) ? (sourced ? 'catalyst + source noted' : 'no source') : 'no catalyst recorded');
     chk('Market not bearish', session.market.bias ? session.market.bias !== 'bearish' : null, session.market.bias || 'not recorded');
     chk('Technical view bullish', t.assessment ? t.assessment === 'bullish' : null, t.assessment || 'not assessed');
-    chk('Price above VWAP', v.price != null && v.vwap != null ? v.price > v.vwap : null, `${money(v.price)} vs ${money(v.vwap)}`);
-    chk('EMA 9 above EMA 20', v.ema9 != null && v.ema20 != null ? v.ema9 > v.ema20 : null, `${fx(v.ema9)} vs ${fx(v.ema20)}`);
-    chk('RSI between 40 and 70', v.rsi != null ? v.rsi >= 40 && v.rsi <= 70 : null, fx(v.rsi, 1));
-    chk(`Relative volume ≥ ${minRvol}×`, v.rvol != null ? v.rvol >= minRvol : null, v.rvol != null ? fx(v.rvol) + '×' : 'unknown');
+    chk('Price above VWAP', v.price != null && v.vwap != null ? v.price > v.vwap : tapped('vwap'), v.vwap != null ? `${money(v.price)} vs ${money(v.vwap)}` : read('vwap'));
+    chk('EMA 9 above EMA 20', v.ema9 != null && v.ema20 != null ? v.ema9 > v.ema20 : tapped('ema'), v.ema9 != null ? `${fx(v.ema9)} vs ${fx(v.ema20)}` : read('ema'));
+    chk('RSI between 40 and 70', v.rsi != null ? v.rsi >= 40 && v.rsi <= 70 : tapped('rsi'), v.rsi != null ? fx(v.rsi, 1) : read('rsi'));
+    chk(`Relative volume ≥ ${minRvol}×`, v.rvol != null ? v.rvol >= minRvol : tapped('rvol'), v.rvol != null ? fx(v.rvol) + '×' : read('rvol'));
     chk(`Net risk/reward ≥ ${minRR}`, p.rr != null ? p.rr >= minRR : null, p.rr != null ? fx(p.rr) : 'plan incomplete');
 
     const avoid = [], wait = [], exit = [], warnings = [], missing = [];
     for (const [k, label] of [['price', 'Price'], ['vwap', 'VWAP'], ['ema9', 'EMA 9'], ['ema20', 'EMA 20'], ['rsi', 'RSI 14'], ['rvol', 'Relative volume'], ['support', 'Support'], ['resistance', 'Resistance']])
-      if (origin[k] === 'MISSING') missing.push(label);
+      if (origin[k] === 'MISSING' && tapped({ ema9: 'ema', ema20: 'ema' }[k] || k) == null && !(settings.mode !== 'full' && (k === 'support' || k === 'resistance'))) missing.push(label);
     if (!has(t.source)) missing.push('Data source');
     if (!has(t.asOf)) missing.push('Data timestamp');
     if (t.delay === 'delayed') warnings.push('Market data is DELAYED. Re-check live prices before acting.');

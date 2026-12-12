@@ -7,6 +7,15 @@
 To install on a phone, host the folder on any HTTPS static host (e.g. GitHub Pages).
 Opening index.html directly may work, but without install or offline support.
 
+## Quick and detailed mode
+Quick (default): four screens, mostly Yes/No taps read from your own chart.
+Detailed: the full question-by-question wizard with CSV import. Switch at the top of any stock.
+"Try a demo stock" adds made-up data for testing.
+
+## Import from an AI assistant
+Today > Import from your AI assistant > Copy prompt. Replace TICKER, run it in an assistant that can
+search the web, paste the reply. It adds one stock. (Settings > Import backup is different: it replaces everything.)
+
 ## Daily routine
 1. Today: check the session date, record the market condition.
 2. Add 3–5 tickers; answer the wizard (Research → Technical → Plan → Decision).

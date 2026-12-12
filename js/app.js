@@ -39,7 +39,7 @@ const newSession = id => ({ id, market: { bias: '', notes: '' }, noTrade: false,
 const newStock = (sid, ticker) => ({
   id: uid(), sessionId: sid, ticker, company: '', holding: false, heldQty: '', invalidated: false,
   research: { why: '', catalystType: '', catalyst: '', analyst: '', sector: '', sectorBias: '', interpretation: '', sources: [] },
-  technical: { source: '', asOf: '', delay: '', dailyCSV: '', intraCSV: '', manual: {}, volumeRead: '', dailyTrend: '', intraTrend: '', assessment: '', reason: '' },
+  technical: { source: '', asOf: '', delay: '', taps: {}, dailyCSV: '', intraCSV: '', manual: {}, volumeRead: '', dailyTrend: '', intraTrend: '', assessment: '', reason: '' },
   plan: { trigger: '', entry: '', stop: '', target: '', maxLoss: '', costs: '', shares: '', invalidation: '' },
   draft: { decision: '', note: '' }, decision: null, versions: [], qi: 0, createdAt: new Date().toISOString()
 });
@@ -51,7 +51,7 @@ const current = s => s.decision && !isStale(s) ? s.decision.value : null;
 
 function progress(s) {
   const r = s.research, t = s.technical, p = s.plan;
-  return [!!(r.why && r.catalystType), !!(t.source && t.delay && t.assessment), !!(p.entry && p.stop && p.target && p.invalidation), !!current(s)];
+  return [!!r.catalystType, !!(t.source && t.delay && t.assessment), !!(p.entry && p.stop && p.target && p.invalidation), !!current(s)];
 }
 
 /* ---------- wizard questions ---------- */
@@ -139,6 +139,56 @@ function decisionBody(s, ev) {
   ${s.versions.length ? `<details><summary>History (${s.versions.length})</summary>${s.versions.map((v, i) => `<button type="button" class="link" data-act="version" data-i="${i}">${new Date(v.decision.at).toLocaleString()} · ${DECISIONS[v.decision.value]}</button>`).join('')}</details>` : ''}`;
 }
 
+/* ---------- quick mode: four screens, mostly taps ---------- */
+const YN = [['yes', 'Yes'], ['no', 'No'], ['unsure', 'Not sure']];
+const tapQ = (s, k, q, h) => `<p><b>${q}</b> ${help(h)}</p>${opt('technical.taps.' + k, YN, s.technical.taps[k])}`;
+const tapOr = (s, ev, k, keys, q, h) => keys.every(x => ev.v[x] != null)
+  ? `<p><b>${q}</b><br><small>Answered from your numbers: ${keys.map(x => (x === 'price' ? 'price' : x.toUpperCase()) + ' ' + ev.v[x]).join(', ')}</small></p>` : tapQ(s, k, q, h);
+const QUICK = [
+  { step: 0, title: s => `Why ${esc(s.ticker)} today? ` + help('catalyst'), body: s => opt('research.catalystType', [['earnings', 'Earnings'], ['news', 'Company news'], ['analyst', 'Analyst action'], ['sector', 'Sector move'], ['none', 'No clear reason']], s.research.catalystType)
+    + field('The news in one line', input('research.catalyst', s.research.catalyst, 'text', 'What happened?'))
+    + field('Link or where you read it', input('research.sources.0.url', s.research.sources[0].url, 'text', 'Paste a link or type the site name'))
+    + '<p><b>Do you already own it?</b></p>' + opt('holding', [['false', 'No'], ['true', 'Yes']], String(s.holding)) + (s.holding ? field('Shares held', input('heldQty', s.heldQty, 'number')) : '') },
+  { step: 1, title: () => 'Look at your chart', body: (s, x) => (s.technical.source.startsWith('AI') ? '<p class="warn">Numbers were collected by AI. Check them against your chart.</p>' : '') + field('Price now (USD)', input('technical.manual.price', s.technical.manual.price ?? '', 'number'))
+    + '<p><b>Is that price live?</b></p>' + opt('technical.delay', [['realtime', 'Live'], ['delayed', 'Delayed'], ['eod', 'Last close']], s.technical.delay)
+    + tapOr(s, x.ev, 'vwap', ['price', 'vwap'], 'Is the price above the VWAP line?', 'vwap') + tapOr(s, x.ev, 'ema', ['ema9', 'ema20'], 'Is the EMA 9 line above EMA 20?', 'ema') + tapOr(s, x.ev, 'rsi', ['rsi'], 'Is RSI between 40 and 70?', 'rsi') + tapOr(s, x.ev, 'rvol', ['rvol'], 'Is volume clearly higher than usual?', 'rvol')
+    + '<p><b>Overall, how does it look?</b></p>' + opt('technical.assessment', BIAS, s.technical.assessment) },
+  { step: 2, title: () => 'Your plan', body: (s, x) => field((s.holding ? 'Average price you paid ' : 'Buy at ') + help('entry'), input('plan.entry', s.plan.entry, 'number'))
+    + field('Sell if it falls to (stop-loss) ' + help('stop'), input('plan.stop', s.plan.stop, 'number'))
+    + field('Take profit at (target) ' + help('target'), input('plan.target', s.plan.target, 'number'))
+    + (settings.maxLoss ? '' : field('Most you are willing to lose (USD)', input('plan.maxLoss', s.plan.maxLoss, 'number')))
+    + `<div data-live="calc">${calc(x.ev.p, s)}</div><p><b>The idea is wrong if…</b></p>`
+    + opt('plan.invalidation', ['Price drops below VWAP', 'The market turns sharply down', 'The news turns out wrong'].map(v => [v, v]), s.plan.invalidation) },
+  Q.at(-1)
+];
+
+const AI_PROMPT = `Research the US stock: TICKER
+Search the web now and reply with ONLY one JSON object in a code block, in exactly this shape:
+
+{
+  "ticker": "",
+  "company": "",
+  "catalyst_type": "earnings | news | analyst | sector | none",
+  "catalyst": "the most important recent news, with its date",
+  "analyst": "recent upgrades/downgrades with firm and date",
+  "sector": "sector and how it is moving",
+  "market": "how the S&P 500 and Nasdaq are moving",
+  "data_as_of": "2026-01-31T15:45:00-05:00",
+  "data_delay": "realtime | delayed | eod",
+  "data_source": "site name",
+  "price": null, "vwap": null, "ema9": null, "ema20": null,
+  "rsi": null, "rvol": null, "support": null, "resistance": null,
+  "sources": [{"url": "https://...", "note": "what this page supports"}]
+}
+
+Rules:
+- Never guess, estimate or calculate from memory. If you cannot find a value on a page you opened, use null (or "" for text).
+- Numbers are plain numbers, no $ or %. rvol is today's volume divided by average volume.
+- ema9, ema20, rsi and vwap must be from the same timeframe; say which in data_source.
+- data_as_of is the time of the price data, not the time now.
+- Every fact needs a link in sources that you actually opened.
+- No buy/sell advice, entry, stop or target.`;
+
 /* ---------- chart ---------- */
 function chart(s, v) {
   const t = s.technical;
@@ -176,13 +226,20 @@ async function dashboard() {
   <section><h2>Stocks <small>${stocks.length}/5 · aim for 3–5</small></h2>
     <div class="cards">${evs.map(({ s, ev }) => { const pr = progress(s); return `<article class="card stock ${current(s) || ''}">
       <header><h3>${esc(s.ticker)}</h3>${badge(current(s))}</header>
-      <p>${esc(s.research.why || 'Research not started')}</p>
+      <p>${esc(s.research.why || s.research.catalyst || 'Research not started')}</p>
       <ol class="steps">${STEPS.map((l, i) => `<li class="${pr[i] ? 'done' : ''}">${pr[i] ? '✓ ' : ''}${l}</li>`).join('')}</ol>
       <p class="hint">${ev.passed}/${ev.checks.length} checks met · ${ev.unknown} unknown · R/R ${fx(ev.p.rr)}</p>
       <div class="row"><a class="btn" href="#/stock/${s.id}">${current(s) ? 'Review' : 'Continue'}</a><button type="button" class="link" data-act="delstock" data-id="${s.id}">Remove</button></div></article>`; }).join('')}
     ${stocks.length < 5 ? `<form class="card add" id="add"><h3>Add a stock</h3><input name="ticker" required maxlength="8" pattern="[A-Za-z][A-Za-z.\\-]*" placeholder="Ticker, e.g. MSFT" aria-label="Ticker" autocapitalize="characters"><button class="btn primary">Add</button><p class="missing" id="adderr"></p></form>` : ''}
     </div>
   </section>
+  <details class="card"><summary><b>Import from your AI assistant</b></summary>
+    <p class="hint">Copy the prompt, replace TICKER, and paste the reply here. AI can get numbers wrong: check them against your chart.</p>
+    <button type="button" class="btn ghost" data-act="copyprompt">Copy prompt</button>
+    <textarea id="aijson" rows="6" placeholder="Paste the JSON reply" aria-label="AI reply"></textarea>
+    <button type="button" class="btn primary" data-act="import">Import stock</button> <p id="implog" role="status"></p>
+  </details>
+  <p><button type="button" class="btn ghost" data-act="demo">Try a demo stock (made-up data)</button></p>
   ${stocks.length ? `<section class="card"><h2>Strongest candidates</h2>${top.length ? `<ol>${top.map(({ s, ev }) => `<li><b>${esc(s.ticker)}</b>: ${ev.passed}/${ev.checks.length} checks, R/R ${fx(ev.p.rr)}</li>`).join('')}</ol><p class="hint">Ordered by checks met, then risk/reward. This is not a probability of profit.</p>` : `<p>No buy candidates${allDecided ? '. <b>No trade is a valid result.</b>' : ' yet.'}</p>`}<a class="btn" href="#/shortlist">Compare all</a></section>` : ''}
   <section class="card"><label class="check"><input type="checkbox" data-bind="noTrade" ${session.noTrade ? 'checked' : ''}> <b>NO TRADE today</b></label>${session.noTrade ? area('noTradeReason', session.noTradeReason, 'Why? e.g. weak market, nothing met my conditions', 2) : ''}</section>`;
   return { html, obj: session, store: 'sessions', after() {
@@ -207,14 +264,17 @@ async function wizard(id) {
   if (!s) return { html: '<p>Stock not found. <a href="#/">Back</a></p>' };
   sessionId = s.sessionId;
   const session = await getSession(s.sessionId);
-  const i = Math.min(Math.max(s.qi, 0), Q.length - 1), q = Q[i];
+  s.technical.taps ||= {};
+  if (!s.research.sources.length) s.research.sources.push({ url: '', note: '' });
+  const list = settings.mode === 'full' ? Q : QUICK;
+  const i = Math.min(Math.max(s.qi, 0), list.length - 1), q = list[i];
   const x = { session, ev: RULES.evaluate(s, session, settings) };
-  const first = st => Q.findIndex(a => a.step === st), pr = progress(s);
-  const html = `<p><a href="#/">← Today</a> · <b>${esc(s.ticker)}</b> · ${s.sessionId}</p>
+  const first = st => list.findIndex(a => a.step === st), pr = progress(s);
+  const html = `<p><a href="#/">← Today</a> · <b>${esc(s.ticker)}</b> · ${s.sessionId} · <button type="button" class="link" data-act="mode">${settings.mode === 'full' ? 'Use quick mode' : 'Use detailed mode'}</button></p>
   <ol class="steps big">${STEPS.map((l, k) => `<li class="${k === q.step ? 'on' : ''} ${pr[k] ? 'done' : ''}"><button type="button" data-act="goto" data-i="${first(k)}">${k + 1}. ${l}</button></li>`).join('')}</ol>
-  <progress max="${Q.length}" value="${i + 1}" aria-label="Question ${i + 1} of ${Q.length}"></progress>
+  <progress max="${list.length}" value="${i + 1}" aria-label="Question ${i + 1} of ${list.length}"></progress>
   <section class="card question"><h2>${q.title(s)}</h2>${q.body(s, x)}</section>
-  <div class="row nav">${i ? `<button type="button" class="btn ghost" data-act="goto" data-i="${i - 1}">Back</button>` : '<span></span>'}${i < Q.length - 1 ? `<button type="button" class="btn primary" data-act="goto" data-i="${i + 1}">Next</button>` : '<a class="btn" href="#/">Done</a>'}</div>`;
+  <div class="row nav">${i ? `<button type="button" class="btn ghost" data-act="goto" data-i="${i - 1}">Back</button>` : '<span></span>'}${i < list.length - 1 ? `<button type="button" class="btn primary" data-act="goto" data-i="${i + 1}">Next</button>` : '<a class="btn" href="#/">Done</a>'}</div>`;
   return { html, obj: s, store: 'stocks', session };
 }
 
@@ -227,9 +287,9 @@ async function shortlist() {
   const html = `<h1>Shortlist · ${sessionId}</h1>${session.noTrade ? `<p class="warn"><b>NO TRADE today.</b> ${esc(session.noTradeReason)}</p>` : ''}
   ${rows.length ? `<table class="compare"><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(({ s, ev }) => {
     const cells = [
-      `<a href="#/stock/${s.id}"><b>${esc(s.ticker)}</b></a>`, esc(s.research.why) || '—', esc(s.research.catalyst) || '<span class="missing">none recorded</span>',
+      `<a href="#/stock/${s.id}"><b>${esc(s.ticker)}</b></a>`, esc(s.research.why || s.research.catalyst) || '—', esc(s.research.catalyst) || '<span class="missing">none recorded</span>',
       `Market: ${esc(session.market.bias || '?')}<br>Technical: ${esc(s.technical.assessment || '?')}<br><small>${ev.passed}/${ev.checks.length} checks${ev.missing.length ? ` · <span class="missing">${ev.missing.length} missing</span>` : ''}${s.technical.delay === 'delayed' ? ' · DELAYED' : s.technical.delay === 'eod' ? ' · END OF DAY' : ''}</small>`,
-      ev.v.rvol != null ? `${ev.v.rvol.toFixed(2)}× ${ev.v.rvol >= (n(settings.minRvol) ?? 1.5) ? '✓' : '✕'}` : '<span class="missing">missing</span>',
+      ev.v.rvol != null ? `${ev.v.rvol.toFixed(2)}× ${ev.v.rvol >= (n(settings.minRvol) ?? 1.5) ? '✓' : '✕'}` : s.technical.taps?.rvol === 'yes' ? 'Higher than usual (your reading)' : s.technical.taps?.rvol === 'no' ? 'Not higher (your reading)' : '<span class="missing">missing</span>',
       fx(ev.p.rr), money(ev.p.entry), money(ev.p.stop), money(ev.p.target),
       `${badge(current(s))}${current(s) ? `<br><small>${esc(s.decision.explanation)}</small>` : ''}`];
     return `<tr class="${current(s) || ''}">${cells.map((c, i) => `<td data-label="${heads[i]}">${c}</td>`).join('')}</tr>`;
@@ -318,6 +378,12 @@ app.addEventListener('input', e => {
   let value = el.type === 'checkbox' ? el.checked : el.value;
   if (path === 'holding') { value = value === 'true'; ctx.obj.draft.decision = ''; }
   setPath(ctx.obj, path, value);
+  /* Quick mode records when you checked the chart. */
+  if (ctx.store === 'stocks' && settings.mode !== 'full' && (path === 'technical.delay' || path === 'technical.manual.price') && !ctx.obj.technical.source.startsWith('AI')) {
+    const d = new Date(), t = ctx.obj.technical;
+    t.asOf = new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+    t.source ||= 'My own chart';
+  }
   save(ctx.store, ctx.obj);
   if (ctx.store === 'stocks') live(el);
 });
@@ -355,7 +421,53 @@ function dialog(html) {
 const snapshotHtml = (ticker, v) => `<h3>${esc(ticker)} · ${new Date(v.decision.at).toLocaleString()}</h3><p>${badge(v.decision.value)}</p><p>${esc(v.decision.explanation)}</p>
 <h4>Research</h4><p>${fact} ${esc(v.research.catalyst || '—')}<br>${fact} Analyst: ${esc(v.research.analyst || '—')}<br>${view} ${esc(v.research.interpretation || '—')}</p><ul>${v.research.sources.map(s => `<li>${esc(s.url)} ${esc(s.note)}</li>`).join('')}</ul>
 <h4>Technical at decision time</h4><p>Source: ${esc(v.technical.source || 'missing')} · ${esc(v.technical.asOf || 'no time')} · ${esc(v.technical.delay || 'delay unknown')}<br>${Object.entries(v.values).map(([k, x]) => `${k}: ${x == null ? 'missing' : x.toFixed(2)}`).join(' · ')}</p>
+<p>Chart readings: ${esc(Object.entries(v.technical.taps || {}).map(([k, a]) => k + ': ' + a).join(', ') || 'none')}</p>
 <h4>Plan</h4><p>Entry ${money(n(v.plan.entry))} · Stop ${money(n(v.plan.stop))} · Target ${money(n(v.plan.target))} · Shares ${v.calc.shares ?? '—'}<br>Trigger: ${esc(v.plan.trigger || '—')}<br>Invalid if: ${esc(v.plan.invalidation || '—')}</p>`;
+
+/* Made-up values for trying the app; labelled as such everywhere it appears. */
+async function demo() {
+  const list = await stocksOf(sessionId);
+  if (list.length >= 5 || list.some(s => s.ticker === 'DEMO')) return alert('Remove DEMO (or another stock) first.');
+  const session = await getSession(sessionId), s = newStock(sessionId, 'DEMO'), d = new Date();
+  session.market.bias ||= 'neutral';
+  Object.assign(s.research, { why: 'SAMPLE DATA, not real', catalystType: 'news', catalyst: 'SAMPLE: new supply contract', sources: [{ url: 'https://example.com', note: 'sample' }] });
+  Object.assign(s.technical, { source: 'Sample data', delay: 'eod', asOf: new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16), assessment: 'bullish', manual: { price: '50' }, taps: { vwap: 'yes', ema: 'yes', rsi: 'yes', rvol: 'yes' } });
+  Object.assign(s.plan, { entry: '50', stop: '48.75', target: '53', maxLoss: '50', costs: '4', invalidation: 'Price drops below VWAP' });
+  s.qi = 3;
+  await DB.put('sessions', session); await DB.put('stocks', s);
+  location.hash = '#/stock/' + s.id;
+}
+
+/* Imports facts collected by an AI assistant. Only known fields are read; views, plan and decision stay yours. */
+async function importStock() {
+  const out = m => { $('#implog').textContent = m; };
+  let d;
+  try {
+    const raw = $('#aijson').value, a = raw.indexOf('{'), b = raw.lastIndexOf('}');
+    d = JSON.parse(raw.slice(a, b + 1));
+  } catch { return out('That is not valid JSON. Paste the whole reply for one stock.'); }
+  const text = x => typeof x === 'string' ? x.trim().slice(0, 1000) : '';
+  const ticker = text(d.ticker).toUpperCase();
+  if (!/^[A-Z][A-Z.\-]{0,7}$/.test(ticker)) return out('No valid "ticker" found.');
+  const list = await stocksOf(sessionId);
+  if (list.length >= 5) return out('This session already has five stocks.');
+  if (list.some(s => s.ticker === ticker)) return out(ticker + ' is already in this session. Remove it first to re-import.');
+  const s = newStock(sessionId, ticker), r = s.research, t = s.technical;
+  s.company = text(d.company);
+  r.catalyst = text(d.catalyst); r.analyst = text(d.analyst); r.sector = text(d.sector);
+  r.catalystType = ['earnings', 'news', 'analyst', 'sector', 'none'].includes(d.catalyst_type) ? d.catalyst_type : '';
+  r.sources = (Array.isArray(d.sources) ? d.sources : []).filter(x => x && /^https?:\/\//i.test(x.url)).slice(0, 8).map(x => ({ url: text(x.url), note: text(x.note) }));
+  for (const k of ['price', 'vwap', 'ema9', 'ema20', 'rsi', 'rvol', 'support', 'resistance'])
+    if (typeof d[k] === 'number' && d[k] > 0 && Number.isFinite(d[k])) t.manual[k] = String(d[k]);
+  t.source = 'AI-collected: ' + (text(d.data_source) || 'source not stated');
+  t.delay = ['realtime', 'delayed', 'eod'].includes(d.data_delay) ? d.data_delay : '';
+  const when = new Date(/(Z|[+-]\d\d:?\d\d)$/.test(text(d.data_as_of)) ? d.data_as_of : NaN);
+  if (!isNaN(when)) t.asOf = new Date(when - when.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+  const session = await getSession(sessionId);
+  if (text(d.market) && !session.market.notes.includes(text(d.market))) session.market.notes = [session.market.notes, 'AI: ' + text(d.market)].filter(Boolean).join('\n');
+  await DB.put('sessions', session); await DB.put('stocks', s);
+  location.hash = '#/stock/' + s.id;
+}
 
 async function decide() {
   const s = ctx.obj, ev = RULES.evaluate(s, ctx.session, settings), d = s.draft.decision, note = s.draft.note.trim();
@@ -377,6 +489,10 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const { act, i, id } = b.dataset, s = ctx.obj;
   if (act === 'goto') { s.qi = +i; save('stocks', s); render(); }
+  else if (act === 'mode') { settings.mode = settings.mode === 'full' ? 'quick' : 'full'; s.qi = 0; save('settings', settings); save('stocks', s); render(); }
+  else if (act === 'demo') demo();
+  else if (act === 'import') importStock();
+  else if (act === 'copyprompt') navigator.clipboard?.writeText(AI_PROMPT).then(() => { b.textContent = 'Copied ✓'; }, () => dialog(`<pre style="white-space:pre-wrap">${esc(AI_PROMPT)}</pre>`)) ?? dialog(`<pre style="white-space:pre-wrap">${esc(AI_PROMPT)}</pre>`);
   else if (act === 'addsource') { s.research.sources.push({ url: '', note: '' }); save('stocks', s); render(); }
   else if (act === 'delsource') { s.research.sources.splice(+i, 1); save('stocks', s); render(); }
   else if (act === 'decide') decide();
