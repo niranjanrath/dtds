@@ -131,6 +131,7 @@ function decisionBody(s, ev) {
   return `${isStale(s) ? '<p class="warn">You changed the inputs after deciding. Review and record the decision again.</p>' : current(s) ? `<p>Recorded: ${badge(s.decision.value)} on ${new Date(s.decision.at).toLocaleString()}</p>` : ''}
   ${warnBox(ev)}${checklist(ev)}
   <div class="suggest"><small>Rules suggest</small> ${badge(ev.suggestion)}<ul>${ev.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>
+  ${s.ai?.decision ? `<p class="warn"><b>AI suggested: ${DECISIONS[s.ai.decision]}</b> (opinion, not recorded). ${esc(s.ai.reason)}</p>` : ''}
   <p><b>You decide.</b> “Avoid” and “Wait” are good outcomes.${s.holding ? ' For a held stock, “Wait” means keep it and watch your stop.' : ''}</p>
   ${opt('draft.decision', options.filter(d => !blocked(d)).map(d => [d, DECISIONS[d]]), chosen)}
   ${!s.holding && blocked('buy') ? '<p class="hint">“Buy candidate” unlocks once there is a price and a complete plan (entry, stop, target, size).</p>' : ''}
@@ -153,12 +154,12 @@ const QUICK = [
     + '<p><b>Is that price live?</b></p>' + opt('technical.delay', [['realtime', 'Live'], ['delayed', 'Delayed'], ['eod', 'Last close']], s.technical.delay)
     + tapOr(s, x.ev, 'vwap', ['price', 'vwap'], 'Is the price above the VWAP line?', 'vwap') + tapOr(s, x.ev, 'ema', ['ema9', 'ema20'], 'Is the EMA 9 line above EMA 20?', 'ema') + tapOr(s, x.ev, 'rsi', ['rsi'], 'Is RSI between 40 and 70?', 'rsi') + tapOr(s, x.ev, 'rvol', ['rvol'], 'Is volume clearly higher than usual?', 'rvol')
     + '<p><b>Overall, how does it look?</b></p>' + opt('technical.assessment', BIAS, s.technical.assessment) },
-  { step: 2, title: () => 'Your plan', body: (s, x) => field((s.holding ? 'Average price you paid ' : 'Buy at ') + help('entry'), input('plan.entry', s.plan.entry, 'number'))
+  { step: 2, title: () => 'Your plan', body: (s, x) => (s.ai ? '<p class="warn">Filled in by AI as a proposal. Check and change anything you disagree with.</p>' : '') + field((s.holding ? 'Average price you paid ' : 'Buy at ') + help('entry'), input('plan.entry', s.plan.entry, 'number'))
     + field('Sell if it falls to (stop-loss) ' + help('stop'), input('plan.stop', s.plan.stop, 'number'))
     + field('Take profit at (target) ' + help('target'), input('plan.target', s.plan.target, 'number'))
     + (settings.maxLoss ? '' : field('Most you are willing to lose (USD)', input('plan.maxLoss', s.plan.maxLoss, 'number')))
     + `<div data-live="calc">${calc(x.ev.p, s)}</div><p><b>The idea is wrong if…</b></p>`
-    + opt('plan.invalidation', ['Price drops below VWAP', 'The market turns sharply down', 'The news turns out wrong'].map(v => [v, v]), s.plan.invalidation) },
+    + opt('plan.invalidation', [...new Set(['Price drops below VWAP', 'The market turns sharply down', 'The news turns out wrong', s.plan.invalidation].filter(Boolean))].map(v => esc(v)).map(v => [v, v]), s.plan.invalidation) },
   Q.at(-1)
 ];
 
@@ -168,26 +169,39 @@ Search the web now and reply with ONLY one JSON object in a code block, in exact
 {
   "ticker": "",
   "company": "",
+  "why_today": "one sentence",
   "catalyst_type": "earnings | news | analyst | sector | none",
   "catalyst": "the most important recent news, with its date",
   "analyst": "recent upgrades/downgrades with firm and date",
   "sector": "sector and how it is moving",
+  "sector_bias": "bullish | neutral | bearish",
   "market": "how the S&P 500 and Nasdaq are moving",
+  "market_bias": "bullish | neutral | bearish",
   "data_as_of": "2026-01-31T15:45:00-05:00",
   "data_delay": "realtime | delayed | eod",
   "data_source": "site name",
   "price": null, "vwap": null, "ema9": null, "ema20": null,
   "rsi": null, "rvol": null, "support": null, "resistance": null,
-  "sources": [{"url": "https://...", "note": "what this page supports"}]
+  "sources": [{"url": "https://...", "note": "what this page supports"}],
+  "interpretation": "why this could move the price and what could go wrong",
+  "daily_trend": "up | sideways | down",
+  "intraday_trend": "up | sideways | down",
+  "volume_read": "what recent volume shows",
+  "assessment": "bullish | neutral | bearish",
+  "assessment_reason": "which observations lead to this",
+  "plan": {"trigger": "what must happen before buying", "entry": null, "stop": null, "target": null, "invalidation": "what would prove the idea wrong"},
+  "suggested_decision": {"value": "buy | wait | avoid", "reason": "short, based on the facts above"}
 }
 
 Rules:
-- Never guess, estimate or calculate from memory. If you cannot find a value on a page you opened, use null (or "" for text).
+- Facts (news, analyst, prices, indicators): never guess, estimate or calculate from memory. If you cannot find it on a page you opened, use null (or "" for text).
+- Opinions (bias, trends, interpretation, assessment, plan, suggested_decision): base them only on the facts you found. If the facts are not enough, use "" or null.
+- plan is a long (buy) idea: stop below entry, target above entry, levels tied to support and resistance. No price found means no plan.
+- "wait" and "avoid" are good answers. Do not force "buy".
 - Numbers are plain numbers, no $ or %. rvol is today's volume divided by average volume.
 - ema9, ema20, rsi and vwap must be from the same timeframe; say which in data_source.
 - data_as_of is the time of the price data, not the time now.
-- Every fact needs a link in sources that you actually opened.
-- No buy/sell advice, entry, stop or target.`;
+- Every fact needs a link in sources that you actually opened.`;
 
 /* ---------- chart ---------- */
 function chart(s, v) {
@@ -419,7 +433,7 @@ function dialog(html) {
   d.showModal();
 }
 const snapshotHtml = (ticker, v) => `<h3>${esc(ticker)} · ${new Date(v.decision.at).toLocaleString()}</h3><p>${badge(v.decision.value)}</p><p>${esc(v.decision.explanation)}</p>
-<h4>Research</h4><p>${fact} ${esc(v.research.catalyst || '—')}<br>${fact} Analyst: ${esc(v.research.analyst || '—')}<br>${view} ${esc(v.research.interpretation || '—')}</p><ul>${v.research.sources.map(s => `<li>${esc(s.url)} ${esc(s.note)}</li>`).join('')}</ul>
+${v.ai?.decision ? `<p>AI suggested: ${DECISIONS[v.ai.decision]}. ${esc(v.ai.reason)}</p>` : ''}<h4>Research</h4><p>${fact} ${esc(v.research.catalyst || '—')}<br>${fact} Analyst: ${esc(v.research.analyst || '—')}<br>${view} ${esc(v.research.interpretation || '—')}</p><ul>${v.research.sources.map(s => `<li>${esc(s.url)} ${esc(s.note)}</li>`).join('')}</ul>
 <h4>Technical at decision time</h4><p>Source: ${esc(v.technical.source || 'missing')} · ${esc(v.technical.asOf || 'no time')} · ${esc(v.technical.delay || 'delay unknown')}<br>${Object.entries(v.values).map(([k, x]) => `${k}: ${x == null ? 'missing' : x.toFixed(2)}`).join(' · ')}</p>
 <p>Chart readings: ${esc(Object.entries(v.technical.taps || {}).map(([k, a]) => k + ': ' + a).join(', ') || 'none')}</p>
 <h4>Plan</h4><p>Entry ${money(n(v.plan.entry))} · Stop ${money(n(v.plan.stop))} · Target ${money(n(v.plan.target))} · Shares ${v.calc.shares ?? '—'}<br>Trigger: ${esc(v.plan.trigger || '—')}<br>Invalid if: ${esc(v.plan.invalidation || '—')}</p>`;
@@ -463,7 +477,17 @@ async function importStock() {
   t.delay = ['realtime', 'delayed', 'eod'].includes(d.data_delay) ? d.data_delay : '';
   const when = new Date(/(Z|[+-]\d\d:?\d\d)$/.test(text(d.data_as_of)) ? d.data_as_of : NaN);
   if (!isNaN(when)) t.asOf = new Date(when - when.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+  const pick = (x, ok) => ok.includes(x) ? x : '', price = x => typeof x === 'number' && x > 0 && Number.isFinite(x) ? String(x) : '';
+  const mine = x => text(x) ? 'AI: ' + text(x) : '', BIASES = ['bullish', 'neutral', 'bearish'], TRENDS = ['up', 'sideways', 'down'];
+  r.why = text(d.why_today); r.sectorBias = pick(d.sector_bias, BIASES); r.interpretation = mine(d.interpretation);
+  t.dailyTrend = pick(d.daily_trend, TRENDS); t.intraTrend = pick(d.intraday_trend, TRENDS);
+  t.volumeRead = mine(d.volume_read); t.assessment = pick(d.assessment, BIASES); t.reason = mine(d.assessment_reason);
+  const p = d.plan || {};
+  Object.assign(s.plan, { trigger: text(p.trigger), entry: price(p.entry), stop: price(p.stop), target: price(p.target), invalidation: text(p.invalidation) });
+  const sd = d.suggested_decision || {};
+  s.ai = { decision: pick(sd.value, ['buy', 'wait', 'avoid']), reason: text(sd.reason) };
   const session = await getSession(sessionId);
+  session.market.bias ||= pick(d.market_bias, BIASES);
   if (text(d.market) && !session.market.notes.includes(text(d.market))) session.market.notes = [session.market.notes, 'AI: ' + text(d.market)].filter(Boolean).join('\n');
   await DB.put('sessions', session); await DB.put('stocks', s);
   location.hash = '#/stock/' + s.id;
@@ -479,7 +503,7 @@ async function decide() {
     d === ev.suggestion ? ev.reasons.slice(0, 3).join('; ') : 'Differs from rules (' + DECISIONS[ev.suggestion] + ')',
     ev.missing.length && 'Missing: ' + ev.missing.join(', '), ev.warnings.join(' '), note && 'My reasoning: ' + note].filter(Boolean);
   s.decision = { value: d, at: new Date().toISOString(), explanation: evidence.join('. ').replace(/\.\./g, '.'), fingerprint: fingerprint(s) };
-  s.versions.push(structuredClone({ decision: s.decision, research: s.research, technical: { ...s.technical, dailyCSV: '', intraCSV: '' }, plan: s.plan, calc: ev.p, values: ev.v, checks: ev.checks, market: ctx.session.market }));
+  s.versions.push(structuredClone({ decision: s.decision, research: s.research, technical: { ...s.technical, dailyCSV: '', intraCSV: '' }, plan: s.plan, calc: ev.p, ai: s.ai || null, values: ev.v, checks: ev.checks, market: ctx.session.market }));
   save('stocks', s); await render();
 }
 
